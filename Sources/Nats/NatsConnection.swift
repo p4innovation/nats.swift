@@ -58,6 +58,8 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
     private let rootCertificate: URL?
     private let clientCertificate: URL?
     private let clientKey: URL?
+    private let certificateVerification: CertificateVerification
+    private let serverNameIndicator: String?
 
     typealias InboundIn = ByteBuffer
     private let state = NIOLockedValueBox(NatsState.pending)
@@ -120,7 +122,9 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
         retainServersOrder: Bool,
         pingInterval: TimeInterval, auth: Auth?, requireTls: Bool, tlsFirst: Bool,
         clientCertificate: URL?, clientKey: URL?,
-        rootCertificate: URL?, retryOnFailedConnect: Bool
+        rootCertificate: URL?, retryOnFailedConnect: Bool,
+        certificateVerification: CertificateVerification,
+        serverNameIndicator: String?
     ) {
         self._urls = NIOLockedValueBox(urls)
         self.group = .singleton
@@ -136,6 +140,8 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
         self.clientKey = clientKey
         self.rootCertificate = rootCertificate
         self.retryOnFailedConnect = retryOnFailedConnect
+        self.certificateVerification = certificateVerification
+        self.serverNameIndicator = serverNameIndicator
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -486,7 +492,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
             let tlsConfig = try makeTLSConfig()
             let sslContext = try NIOSSLContext(configuration: tlsConfig)
             let sslHandler = try NIOSSLClientHandler(
-                context: sslContext, serverHostname: s.host)
+                context: sslContext, serverHostname: getServerNameIndicator(for: s.host))
             if let channel = self.channel {
                 // NIOLoopBoundBox.makeBoxSendingValue can be created off the event loop
                 // (takes ownership via `sending`), unlike NIOLoopBound which requires
@@ -504,9 +510,20 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
         self.connectedUrl = s
     }
 
+    private func getServerNameIndicator(for hostname: String?) -> String? {
+        if let customSNI = self.serverNameIndicator {
+            return customSNI.isEmpty ? nil : customSNI
+        }
+        return hostname
+    }
+
     private func makeTLSConfig() throws -> TLSConfiguration {
         var tlsConfiguration =
             TLSConfiguration.makeClientConfiguration()
+
+        // Set certificate verification mode
+        tlsConfiguration.certificateVerification = self.certificateVerification
+
         if let rootCertificate = self.rootCertificate {
             tlsConfiguration.trustRoots = .file(
                 rootCertificate.path)
@@ -651,7 +668,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
                         let sslContext = try NIOSSLContext(
                             configuration: tlsConfig)
                         let sslHandler = try NIOSSLClientHandler(
-                            context: sslContext, serverHostname: server.host!)
+                            context: sslContext, serverHostname: self.getServerNameIndicator(for: server.host))
                         do {
                             try channel.pipeline.syncOperations.addHandler(sslHandler)
                         } catch {
@@ -709,7 +726,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
                                 let sslContext = try NIOSSLContext(
                                     configuration: tlsConfig)
                                 let sslHandler = try NIOSSLClientHandler(
-                                    context: sslContext, serverHostname: server.host!)
+                                    context: sslContext, serverHostname: self.getServerNameIndicator(for: server.host))
                                 // The sync methods here are safe because we're on the channel event loop
                                 // due to the promise originating on the event loop of the channel.
                                 try channel.pipeline.syncOperations.addHandler(sslHandler)

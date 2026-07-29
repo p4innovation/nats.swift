@@ -15,8 +15,8 @@ import Dispatch
 import Foundation
 import Logging
 import NIO
-import NIOSSL
 import NIOFoundationCompat
+import NIOSSL
 
 /// A client private key whose bytes never leave its owner (e.g. an Apple Secure Enclave key).
 /// The `sign` closure receives the raw TLS message to be signed and must return a DER-encoded
@@ -179,7 +179,9 @@ public class NatsClientOptions {
 
     /// Client cert on disk paired with a private key that is never exported (e.g. Secure Enclave).
     /// The signing is delegated to `customKey`; TLS is pinned to `ecdsa_secp256r1_sha256`.
-    public func clientCertificate(_ clientCertificate: URL, customKey: NatsCustomSigningKey)
+    public func clientCertificate(
+        _ clientCertificate: URL, customKey: NatsCustomSigningKey
+    )
         -> NatsClientOptions
     {
         self.clientCertificate = clientCertificate
@@ -190,7 +192,9 @@ public class NatsClientOptions {
     /// Sets the certificate verification mode for TLS connections.
     /// Use .noHostnameVerification or .none for custom CA certificates that are not in the system trust store.
     /// Default is .fullVerification.
-    public func certificateVerification(_ verification: CertificateVerification) -> NatsClientOptions {
+    public func certificateVerification(
+        _ verification: CertificateVerification
+    ) -> NatsClientOptions {
         self.certificateVerification = verification
         return self
     }

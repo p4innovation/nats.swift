@@ -679,7 +679,8 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
                         let sslContext = try NIOSSLContext(
                             configuration: tlsConfig)
                         let sslHandler = try NIOSSLClientHandler(
-                            context: sslContext, serverHostname: self.getServerNameIndicator(for: server.host))
+                            context: sslContext,
+                            serverHostname: self.getServerNameIndicator(for: server.host))
                         do {
                             try channel.pipeline.syncOperations.addHandler(sslHandler)
                         } catch {
@@ -737,7 +738,8 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
                                 let sslContext = try NIOSSLContext(
                                     configuration: tlsConfig)
                                 let sslHandler = try NIOSSLClientHandler(
-                                    context: sslContext, serverHostname: self.getServerNameIndicator(for: server.host))
+                                    context: sslContext,
+                                    serverHostname: self.getServerNameIndicator(for: server.host))
                                 // The sync methods here are safe because we're on the channel event loop
                                 // due to the promise originating on the event loop of the channel.
                                 try channel.pipeline.syncOperations.addHandler(sslHandler)
@@ -1215,7 +1217,9 @@ internal struct NatsSSLCustomPrivateKey: NIOSSLCustomPrivateKey, Hashable {
 
     var signatureAlgorithms: [SignatureAlgorithm] { [.ecdsaSecp256R1Sha256] }
 
-    func sign(channel: Channel, algorithm: SignatureAlgorithm, data: ByteBuffer)
+    func sign(
+        channel: Channel, algorithm: SignatureAlgorithm, data: ByteBuffer
+    )
         -> EventLoopFuture<ByteBuffer>
     {
         let eventLoop = channel.eventLoop

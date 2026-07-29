@@ -58,6 +58,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
     private let rootCertificate: URL?
     private let clientCertificate: URL?
     private let clientKey: URL?
+    private let customClientKey: NatsCustomSigningKey?
     private let certificateVerification: CertificateVerification
     private let serverNameIndicator: String?
 
@@ -122,6 +123,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
         retainServersOrder: Bool,
         pingInterval: TimeInterval, auth: Auth?, requireTls: Bool, tlsFirst: Bool,
         clientCertificate: URL?, clientKey: URL?,
+        customClientKey: NatsCustomSigningKey? = nil,
         rootCertificate: URL?, retryOnFailedConnect: Bool,
         certificateVerification: CertificateVerification,
         serverNameIndicator: String?
@@ -138,6 +140,7 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
         self.tlsFirst = tlsFirst
         self.clientCertificate = clientCertificate
         self.clientKey = clientKey
+        self.customClientKey = customClientKey
         self.rootCertificate = rootCertificate
         self.retryOnFailedConnect = retryOnFailedConnect
         self.certificateVerification = certificateVerification
@@ -528,20 +531,28 @@ final class ConnectionHandler: ChannelInboundHandler, Sendable {
             tlsConfiguration.trustRoots = .file(
                 rootCertificate.path)
         }
-        if let clientCertificate = self.clientCertificate,
-            let clientKey = self.clientKey
-        {
+        if let clientCertificate = self.clientCertificate {
             // Load the client certificate from the PEM file
             let certificate = try NIOSSLCertificate.fromPEMFile(
                 clientCertificate.path
             ).map { NIOSSLCertificateSource.certificate($0) }
             tlsConfiguration.certificateChain = certificate
 
-            // Load the private key from the file
-            let privateKey = try NIOSSLPrivateKey(
-                file: clientKey.path, format: .pem)
-            tlsConfiguration.privateKey = .privateKey(
-                privateKey)
+            if let customClientKey = self.customClientKey {
+                // Non-exportable key (e.g. Secure Enclave): sign via callback, never load key bytes.
+                let key = NatsSSLCustomPrivateKey(signer: customClientKey.sign)
+                tlsConfiguration.privateKey = .privateKey(
+                    NIOSSLPrivateKey(customPrivateKey: key))
+                // The custom signer only supports P-256 / SHA-256, so pin negotiation to it
+                // (covers both TLS 1.2 and 1.3 with an ECDSA P-256 leaf certificate).
+                tlsConfiguration.signingSignatureAlgorithms = [.ecdsaSecp256R1Sha256]
+            } else if let clientKey = self.clientKey {
+                // Load the private key from the file
+                let privateKey = try NIOSSLPrivateKey(
+                    file: clientKey.path, format: .pem)
+                tlsConfiguration.privateKey = .privateKey(
+                    privateKey)
+            }
         }
         return tlsConfiguration
     }
@@ -1188,5 +1199,57 @@ internal struct NatsEventHandler: Sendable {
     init(lid: String, handler: @escaping @Sendable (NatsEvent) -> Void) {
         self.listenerId = lid
         self.handler = handler
+    }
+}
+
+/// Bridges a caller-supplied async DER signer (e.g. an Apple Secure Enclave key) into swift-nio-ssl's
+/// callback-based private key so the key bytes never enter the process. The signing offloads to a
+/// Task and completes an event-loop promise, so it never blocks the event loop.
+internal struct NatsSSLCustomPrivateKey: NIOSSLCustomPrivateKey, Hashable {
+    private let id = UUID()
+    private let signer: @Sendable (Data) async throws -> Data
+
+    init(signer: @escaping @Sendable (Data) async throws -> Data) {
+        self.signer = signer
+    }
+
+    var signatureAlgorithms: [SignatureAlgorithm] { [.ecdsaSecp256R1Sha256] }
+
+    func sign(channel: Channel, algorithm: SignatureAlgorithm, data: ByteBuffer)
+        -> EventLoopFuture<ByteBuffer>
+    {
+        let eventLoop = channel.eventLoop
+        guard algorithm == .ecdsaSecp256R1Sha256 else {
+            return eventLoop.makeFailedFuture(
+                NatsError.ConnectError.invalidConfig(
+                    "unsupported signature algorithm: \(algorithm)"))
+        }
+        // The message is not pre-hashed; the signer is responsible for hashing (SHA-256) and must
+        // return a DER-encoded ECDSA signature.
+        let message = Data(data.readableBytesView)
+        let signer = self.signer
+        let promise = eventLoop.makePromise(of: ByteBuffer.self)
+        Task {
+            do {
+                let signature = try await signer(message)
+                promise.succeed(ByteBuffer(bytes: signature))
+            } catch {
+                promise.fail(error)
+            }
+        }
+        return promise.futureResult
+    }
+
+    func decrypt(channel: Channel, data: ByteBuffer) -> EventLoopFuture<ByteBuffer> {
+        channel.eventLoop.makeFailedFuture(
+            NatsError.ConnectError.invalidConfig("decrypt is not supported for custom EC keys"))
+    }
+
+    static func == (lhs: NatsSSLCustomPrivateKey, rhs: NatsSSLCustomPrivateKey) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 }

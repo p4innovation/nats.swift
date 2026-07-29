@@ -15,8 +15,18 @@ import Dispatch
 import Foundation
 import Logging
 import NIO
-import NIOSSL
 import NIOFoundationCompat
+import NIOSSL
+
+/// A client private key whose bytes never leave its owner (e.g. an Apple Secure Enclave key).
+/// The `sign` closure receives the raw TLS message to be signed and must return a DER-encoded
+/// ECDSA P-256 / SHA-256 signature. Negotiation is pinned to `ecdsa_secp256r1_sha256`.
+public struct NatsCustomSigningKey: Sendable {
+    public let sign: @Sendable (_ message: Data) async throws -> Data
+    public init(sign: @escaping @Sendable (_ message: Data) async throws -> Data) {
+        self.sign = sign
+    }
+}
 
 public class NatsClientOptions {
     private var urls: [URL] = []
@@ -31,6 +41,7 @@ public class NatsClientOptions {
     private var rootCertificate: URL? = nil
     private var clientCertificate: URL? = nil
     private var clientKey: URL? = nil
+    private var customClientKey: NatsCustomSigningKey? = nil
     private var certificateVerification: CertificateVerification = .fullVerification
     private var serverNameIndicator: String? = nil
     private var inboxPrefix: String = "_INBOX."
@@ -166,10 +177,24 @@ public class NatsClientOptions {
         return self
     }
 
+    /// Client cert on disk paired with a private key that is never exported (e.g. Secure Enclave).
+    /// The signing is delegated to `customKey`; TLS is pinned to `ecdsa_secp256r1_sha256`.
+    public func clientCertificate(
+        _ clientCertificate: URL, customKey: NatsCustomSigningKey
+    )
+        -> NatsClientOptions
+    {
+        self.clientCertificate = clientCertificate
+        self.customClientKey = customKey
+        return self
+    }
+
     /// Sets the certificate verification mode for TLS connections.
     /// Use .noHostnameVerification or .none for custom CA certificates that are not in the system trust store.
     /// Default is .fullVerification.
-    public func certificateVerification(_ verification: CertificateVerification) -> NatsClientOptions {
+    public func certificateVerification(
+        _ verification: CertificateVerification
+    ) -> NatsClientOptions {
         self.certificateVerification = verification
         return self
     }
@@ -213,6 +238,7 @@ public class NatsClientOptions {
             tlsFirst: tlsFirst,
             clientCertificate: clientCertificate,
             clientKey: clientKey,
+            customClientKey: customClientKey,
             rootCertificate: rootCertificate,
             retryOnFailedConnect: initialReconnect,
             certificateVerification: certificateVerification,
